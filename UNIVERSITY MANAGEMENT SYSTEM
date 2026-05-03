@@ -1,0 +1,641 @@
+-- ============================================================
+--   UNIVERSITY MANAGEMENT SYSTEM (WebKiosk-Style)
+--   Oracle SQL Version
+--   Sections: Tables + Sequences + Indexes + Triggers +
+--             Sample Data + Queries + Views + Procedures
+-- ============================================================
+
+
+-- ============================================================
+-- SECTION 3: TABLE CREATION
+-- ============================================================
+-- Oracle uses NUMBER instead of INT
+-- Oracle uses VARCHAR2 instead of VARCHAR
+-- Oracle uses CONSTRAINT keyword to name constraints
+
+-- 1. Department
+CREATE TABLE Department (
+    DeptID         NUMBER       PRIMARY KEY,
+    DeptName       VARCHAR2(100) NOT NULL,
+    OfficeLocation VARCHAR2(100),
+    CONSTRAINT uq_deptname UNIQUE (DeptName)
+);
+
+-- 2. Student
+CREATE TABLE Student (
+    StudentID  NUMBER        PRIMARY KEY,
+    Name       VARCHAR2(100) NOT NULL,
+    RollNo     VARCHAR2(20)  NOT NULL,
+    Year       NUMBER        NOT NULL,
+    DeptID     NUMBER        NOT NULL,
+    CONSTRAINT uq_rollno    UNIQUE (RollNo),
+    CONSTRAINT chk_year     CHECK (Year BETWEEN 1 AND 5),
+    CONSTRAINT fk_stu_dept  FOREIGN KEY (DeptID)
+        REFERENCES Department(DeptID)
+);
+
+-- 3. Faculty
+CREATE TABLE Faculty (
+    FacID   NUMBER        PRIMARY KEY,
+    Name    VARCHAR2(100) NOT NULL,
+    Salary  NUMBER(10,2),
+    DeptID  NUMBER        NOT NULL,
+    CONSTRAINT chk_salary   CHECK (Salary >= 0),
+    CONSTRAINT fk_fac_dept  FOREIGN KEY (DeptID)
+        REFERENCES Department(DeptID)
+);
+
+-- 4. Course
+CREATE TABLE Course (
+    CourseID   NUMBER        PRIMARY KEY,
+    CourseName VARCHAR2(150) NOT NULL,
+    DeptID     NUMBER        NOT NULL,
+    Credits    NUMBER,
+    CONSTRAINT chk_credits  CHECK (Credits BETWEEN 1 AND 6),
+    CONSTRAINT fk_crs_dept  FOREIGN KEY (DeptID)
+        REFERENCES Department(DeptID)
+);
+
+-- 5. Exams
+CREATE TABLE Exams (
+    ExamID   NUMBER        PRIMARY KEY,
+    CourseID NUMBER        NOT NULL,
+    Venue    VARCHAR2(100),
+    ExamYear NUMBER(4)     NOT NULL,
+    CONSTRAINT fk_exam_crs  FOREIGN KEY (CourseID)
+        REFERENCES Course(CourseID)
+);
+
+-- 6. CourseEnroll  (Student <-> Course  many-to-many)
+-- Oracle has no ENUM — we use CHECK constraint instead
+CREATE TABLE CourseEnroll (
+    EnrollID  NUMBER       PRIMARY KEY,
+    StudentID NUMBER       NOT NULL,
+    CourseID  NUMBER       NOT NULL,
+    Semester  VARCHAR2(10) NOT NULL,
+    CONSTRAINT chk_semester CHECK (Semester IN (
+        'Sem 1','Sem 2','Sem 3','Sem 4',
+        'Sem 5','Sem 6','Sem 7','Sem 8')),
+    CONSTRAINT uq_enroll    UNIQUE (StudentID, CourseID, Semester),
+    CONSTRAINT fk_enr_stu   FOREIGN KEY (StudentID)
+        REFERENCES Student(StudentID),
+    CONSTRAINT fk_enr_crs   FOREIGN KEY (CourseID)
+        REFERENCES Course(CourseID)
+);
+
+-- 7. ExamAppear  (Student <-> Exam  many-to-many)
+CREATE TABLE ExamAppear (
+    AppearID  NUMBER       PRIMARY KEY,
+    ExamID    NUMBER       NOT NULL,
+    StudentID NUMBER       NOT NULL,
+    Status    VARCHAR2(10) DEFAULT 'Appeared' NOT NULL,
+    CONSTRAINT chk_status   CHECK (Status IN ('Appeared','Absent')),
+    CONSTRAINT uq_appear    UNIQUE (ExamID, StudentID),
+    CONSTRAINT fk_app_exam  FOREIGN KEY (ExamID)
+        REFERENCES Exams(ExamID),
+    CONSTRAINT fk_app_stu   FOREIGN KEY (StudentID)
+        REFERENCES Student(StudentID)
+);
+
+-- 8. FacultyCourse  (Faculty <-> Course  many-to-many)
+CREATE TABLE FacultyCourse (
+    FCID     NUMBER PRIMARY KEY,
+    FacID    NUMBER NOT NULL,
+    CourseID NUMBER NOT NULL,
+    CONSTRAINT uq_fc         UNIQUE (FacID, CourseID),
+    CONSTRAINT fk_fc_fac     FOREIGN KEY (FacID)
+        REFERENCES Faculty(FacID),
+    CONSTRAINT fk_fc_crs     FOREIGN KEY (CourseID)
+        REFERENCES Course(CourseID)
+);
+
+
+-- ============================================================
+-- SECTION 4: INDEXES
+-- ============================================================
+-- Indexes speed up queries on frequently searched columns.
+-- Like the index at the back of a textbook — jump directly
+-- to the right row instead of scanning every row.
+
+CREATE INDEX idx_student_rollno ON Student(RollNo);
+CREATE INDEX idx_student_dept   ON Student(DeptID);
+CREATE INDEX idx_faculty_dept   ON Faculty(DeptID);
+CREATE INDEX idx_course_dept    ON Course(DeptID);
+CREATE INDEX idx_enroll_student ON CourseEnroll(StudentID);
+CREATE INDEX idx_enroll_course  ON CourseEnroll(CourseID);
+CREATE INDEX idx_appear_student ON ExamAppear(StudentID);
+CREATE INDEX idx_appear_exam    ON ExamAppear(ExamID);
+
+
+-- ============================================================
+-- SECTION 5: TRIGGERS
+-- ============================================================
+-- Triggers run automatically on INSERT / UPDATE / DELETE.
+-- We don't call them — Oracle fires them on its own.
+
+-- TRIGGER 1: Block exam appearance if student not enrolled
+-- Fires BEFORE INSERT on ExamAppear.
+-- Checks if student is enrolled in the course of this exam.
+CREATE OR REPLACE TRIGGER trg_check_enrollment_before_exam
+BEFORE INSERT ON ExamAppear
+FOR EACH ROW
+DECLARE
+    v_enrolled NUMBER := 0;
+BEGIN
+    SELECT COUNT(*) INTO v_enrolled
+    FROM CourseEnroll ce
+    JOIN Exams e ON ce.CourseID = e.CourseID
+    WHERE e.ExamID     = :NEW.ExamID
+      AND ce.StudentID = :NEW.StudentID;
+
+    IF v_enrolled = 0 THEN
+        RAISE_APPLICATION_ERROR(-20001,
+            'Error: Student must be enrolled in the course before appearing in its exam.');
+    END IF;
+END;
+/
+
+-- TRIGGER 2: Block negative salary on UPDATE
+-- Fires BEFORE UPDATE on Faculty.
+CREATE OR REPLACE TRIGGER trg_check_salary_update
+BEFORE UPDATE ON Faculty
+FOR EACH ROW
+BEGIN
+    IF :NEW.Salary < 0 THEN
+        RAISE_APPLICATION_ERROR(-20002,
+            'Error: Salary cannot be negative.');
+    END IF;
+END;
+/
+
+-- TRIGGER 3: Auto-delete exam records when student unenrolls
+-- Fires AFTER DELETE on CourseEnroll.
+-- Keeps data clean — removes orphan exam appearance records.
+CREATE OR REPLACE TRIGGER trg_cleanup_exam_on_unenroll
+AFTER DELETE ON CourseEnroll
+FOR EACH ROW
+BEGIN
+    DELETE FROM ExamAppear
+    WHERE StudentID = :OLD.StudentID
+      AND ExamID IN (
+          SELECT ExamID FROM Exams
+          WHERE CourseID = :OLD.CourseID
+      );
+END;
+/
+
+
+-- ============================================================
+-- SECTION 6: SAMPLE DATA
+-- ============================================================
+-- We use seq_name.NEXTVAL to generate the primary key value.
+
+-- Departments
+INSERT INTO Department VALUES (seq_dept.NEXTVAL, 'Computer Science',  'Block A, Room 101');
+INSERT INTO Department VALUES (seq_dept.NEXTVAL, 'Electronics',       'Block B, Room 202');
+INSERT INTO Department VALUES (seq_dept.NEXTVAL, 'Mechanical',        'Block C, Room 305');
+INSERT INTO Department VALUES (seq_dept.NEXTVAL, 'Civil Engineering', 'Block D, Room 410');
+INSERT INTO Department VALUES (seq_dept.NEXTVAL, 'Mathematics',       'Block A, Room 105');
+
+-- Students
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Aarav Sharma',  '2021CS001', 3, 1);
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Priya Mehta',   '2021CS002', 3, 1);
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Rohit Verma',   '2022EC001', 2, 2);
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Sneha Patel',   '2022EC002', 2, 2);
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Arjun Singh',   '2021ME001', 3, 3);
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Kavya Nair',    '2023CS001', 1, 1);
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Rahul Gupta',   '2021CV001', 3, 4);
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Ananya Joshi',  '2022CS003', 2, 1);
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Dev Kumar',     '2023EC001', 1, 2);
+INSERT INTO Student VALUES (seq_student.NEXTVAL, 'Pooja Reddy',   '2021ME002', 3, 3);
+
+-- Faculty
+INSERT INTO Faculty VALUES (seq_faculty.NEXTVAL, 'Dr. Ramesh Kumar',  85000, 1);
+INSERT INTO Faculty VALUES (seq_faculty.NEXTVAL, 'Prof. Sunita Iyer', 78000, 1);
+INSERT INTO Faculty VALUES (seq_faculty.NEXTVAL, 'Dr. Anil Bose',     90000, 2);
+INSERT INTO Faculty VALUES (seq_faculty.NEXTVAL, 'Prof. Meera Joshi', 75000, 3);
+INSERT INTO Faculty VALUES (seq_faculty.NEXTVAL, 'Dr. Vijay Nair',    88000, 4);
+INSERT INTO Faculty VALUES (seq_faculty.NEXTVAL, 'Prof. Lakshmi Das', 72000, 5);
+
+-- Courses
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Data Structures and Algorithms', 1, 4);
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Database Management Systems',    1, 4);
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Operating Systems',              1, 3);
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Digital Electronics',            2, 4);
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Signals and Systems',            2, 3);
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Thermodynamics',                 3, 4);
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Fluid Mechanics',                3, 3);
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Structural Analysis',            4, 4);
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Discrete Mathematics',           5, 3);
+INSERT INTO Course VALUES (seq_course.NEXTVAL, 'Machine Learning',               1, 4);
+
+-- Exams
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 1,  'Hall A', 2024);
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 2,  'Hall B', 2024);
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 3,  'Hall A', 2024);
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 4,  'Hall C', 2024);
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 5,  'Hall C', 2024);
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 6,  'Hall D', 2024);
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 7,  'Hall D', 2024);
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 8,  'Hall E', 2024);
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 9,  'Hall A', 2024);
+INSERT INTO Exams VALUES (seq_exams.NEXTVAL, 10, 'Hall B', 2024);
+
+-- CourseEnroll (must come BEFORE ExamAppear because of Trigger 1)
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 1, 1, 'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 1, 2, 'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 1, 9, 'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 2, 1, 'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 2, 3, 'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 2, 10,'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 3, 4, 'Sem 3');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 3, 5, 'Sem 3');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 4, 4, 'Sem 3');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 4, 9, 'Sem 3');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 5, 6, 'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 5, 7, 'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 6, 1, 'Sem 1');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 6, 9, 'Sem 1');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 7, 8, 'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 8, 1, 'Sem 3');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 8, 2, 'Sem 3');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 8, 10,'Sem 3');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 9, 4, 'Sem 1');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 9, 5, 'Sem 1');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 10,6, 'Sem 5');
+INSERT INTO CourseEnroll VALUES (seq_enroll.NEXTVAL, 10,7, 'Sem 5');
+
+-- ExamAppear (Trigger 1 validates each insert automatically)
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 1, 1, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 1, 2, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 1, 8, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 2, 1, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 2, 2, 'Absent');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 2, 8, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 3, 2, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 4, 3, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 4, 4, 'Absent');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 4, 9, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 5, 3, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 5, 9, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 6, 5, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 6, 10,'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 7, 5, 'Absent');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 7, 10,'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 8, 7, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 9, 1, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 9, 4, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 9, 6, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 10,2, 'Appeared');
+INSERT INTO ExamAppear VALUES (seq_appear.NEXTVAL, 10,8, 'Appeared');
+
+-- FacultyCourse
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 1, 1);
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 1, 2);
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 2, 3);
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 2, 10);
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 3, 4);
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 3, 5);
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 4, 6);
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 4, 7);
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 5, 8);
+INSERT INTO FacultyCourse VALUES (seq_fc.NEXTVAL, 6, 9);
+
+COMMIT;
+
+
+-- ============================================================
+-- SECTION 7: SELECT QUERIES
+-- ============================================================
+
+-- Q1: All students with their department
+SELECT s.StudentID, s.Name, s.RollNo, s.Year, d.DeptName
+FROM Student s
+JOIN Department d ON s.DeptID = d.DeptID
+ORDER BY d.DeptName, s.Year;
+
+-- Q2: Courses with department and assigned faculty
+SELECT c.CourseName, d.DeptName, f.Name AS FacultyName
+FROM Course c
+JOIN Department d ON c.DeptID = d.DeptID
+LEFT JOIN FacultyCourse fc ON c.CourseID = fc.CourseID
+LEFT JOIN Faculty f ON fc.FacID = f.FacID
+ORDER BY d.DeptName;
+
+-- Q3: Courses enrolled by StudentID = 1
+SELECT s.Name, c.CourseName, ce.Semester
+FROM CourseEnroll ce
+JOIN Student s ON ce.StudentID = s.StudentID
+JOIN Course c  ON ce.CourseID  = c.CourseID
+WHERE ce.StudentID = 1;
+
+-- Q4: Full exam appearance report
+SELECT c.CourseName, e.ExamYear, e.Venue,
+       s.Name AS StudentName, ea.Status
+FROM ExamAppear ea
+JOIN Exams e   ON ea.ExamID    = e.ExamID
+JOIN Course c  ON e.CourseID   = c.CourseID
+JOIN Student s ON ea.StudentID = s.StudentID
+ORDER BY c.CourseName, ea.Status;
+
+-- Q5: Total students per department
+SELECT d.DeptName, COUNT(s.StudentID) AS TotalStudents
+FROM Department d
+LEFT JOIN Student s ON d.DeptID = s.DeptID
+GROUP BY d.DeptName
+ORDER BY TotalStudents DESC;
+
+-- Q6: Faculty ordered by salary (highest first)
+SELECT f.Name, d.DeptName, f.Salary
+FROM Faculty f
+JOIN Department d ON f.DeptID = d.DeptID
+ORDER BY f.Salary DESC;
+
+-- Q7: Students absent in at least one exam
+SELECT DISTINCT s.Name, s.RollNo, c.CourseName
+FROM ExamAppear ea
+JOIN Student s ON ea.StudentID = s.StudentID
+JOIN Exams e   ON ea.ExamID    = e.ExamID
+JOIN Course c  ON e.CourseID   = c.CourseID
+WHERE ea.Status = 'Absent';
+
+-- Q8: Appeared vs Absent count per student
+-- Oracle uses SUM + CASE same as MySQL
+SELECT s.Name, s.RollNo,
+    SUM(CASE WHEN ea.Status = 'Appeared' THEN 1 ELSE 0 END) AS ExamsAppeared,
+    SUM(CASE WHEN ea.Status = 'Absent'   THEN 1 ELSE 0 END) AS ExamsAbsent
+FROM Student s
+LEFT JOIN ExamAppear ea ON s.StudentID = ea.StudentID
+GROUP BY s.StudentID, s.Name, s.RollNo
+ORDER BY ExamsAppeared DESC;
+
+-- Q9: Courses with no enrolled students
+SELECT c.CourseID, c.CourseName, d.DeptName
+FROM Course c
+JOIN Department d ON c.DeptID = d.DeptID
+LEFT JOIN CourseEnroll ce ON c.CourseID = ce.CourseID
+WHERE ce.EnrollID IS NULL;
+
+-- Q10: Full academic profile of StudentID = 1
+SELECT s.Name, s.RollNo, s.Year, d.DeptName,
+       c.CourseName, ce.Semester,
+       e.ExamYear, ea.Status AS ExamStatus
+FROM Student s
+JOIN Department d         ON s.DeptID    = d.DeptID
+LEFT JOIN CourseEnroll ce ON s.StudentID = ce.StudentID
+LEFT JOIN Course c        ON ce.CourseID = c.CourseID
+LEFT JOIN Exams e         ON c.CourseID  = e.CourseID
+LEFT JOIN ExamAppear ea   ON (e.ExamID   = ea.ExamID
+                          AND s.StudentID = ea.StudentID)
+WHERE s.StudentID = 1;
+
+
+-- ============================================================
+-- SECTION 8: VIEWS
+-- ============================================================
+-- A view is a saved SELECT query — behaves like a virtual table.
+-- No data is stored in it; it runs fresh on every SELECT.
+
+-- View 1: Student Academic Summary
+CREATE OR REPLACE VIEW vw_StudentAcademicSummary AS
+SELECT
+    s.StudentID,
+    s.Name       AS StudentName,
+    s.RollNo,
+    s.Year,
+    d.DeptName,
+    COUNT(DISTINCT ce.CourseID)                                AS CoursesEnrolled,
+    SUM(CASE WHEN ea.Status='Appeared' THEN 1 ELSE 0 END)     AS ExamsAppeared,
+    SUM(CASE WHEN ea.Status='Absent'   THEN 1 ELSE 0 END)     AS ExamsAbsent
+FROM Student s
+JOIN Department d         ON s.DeptID    = d.DeptID
+LEFT JOIN CourseEnroll ce ON s.StudentID = ce.StudentID
+LEFT JOIN ExamAppear ea   ON s.StudentID = ea.StudentID
+GROUP BY s.StudentID, s.Name, s.RollNo, s.Year, d.DeptName;
+
+-- View 2: Faculty Teaching Load
+CREATE OR REPLACE VIEW vw_FacultyTeachingLoad AS
+SELECT
+    f.FacID,
+    f.Name    AS FacultyName,
+    d.DeptName,
+    f.Salary,
+    COUNT(fc.CourseID) AS CoursesAssigned
+FROM Faculty f
+JOIN Department d          ON f.DeptID    = d.DeptID
+LEFT JOIN FacultyCourse fc ON f.FacID     = fc.FacID
+LEFT JOIN Course c         ON fc.CourseID = c.CourseID
+GROUP BY f.FacID, f.Name, d.DeptName, f.Salary;
+
+-- View 3: Exam Attendance Overview
+CREATE OR REPLACE VIEW vw_ExamAttendance AS
+SELECT
+    c.CourseName,
+    e.ExamYear,
+    e.Venue,
+    COUNT(ea.AppearID)                                        AS TotalRegistered,
+    SUM(CASE WHEN ea.Status='Appeared' THEN 1 ELSE 0 END)    AS Appeared,
+    SUM(CASE WHEN ea.Status='Absent'   THEN 1 ELSE 0 END)    AS Absent,
+    ROUND(
+        SUM(CASE WHEN ea.Status='Appeared' THEN 1 ELSE 0 END)
+        / COUNT(ea.AppearID) * 100, 2
+    ) AS AttendancePct
+FROM Exams e
+JOIN Course c           ON e.CourseID = c.CourseID
+LEFT JOIN ExamAppear ea ON e.ExamID   = ea.ExamID
+GROUP BY e.ExamID, c.CourseName, e.ExamYear, e.Venue;
+
+
+-- ============================================================
+-- SECTION 9: STORED PROCEDURES
+-- ============================================================
+-- Oracle stored procedures use PL/SQL syntax.
+-- IN = input parameter. We use IF/ELSIF/END IF for logic.
+
+-- SP1: Enroll a student (duplicate check)
+CREATE OR REPLACE PROCEDURE sp_EnrollStudent(
+    p_StudentID IN NUMBER,
+    p_CourseID  IN NUMBER,
+    p_Semester  IN VARCHAR2
+) AS
+    v_exists NUMBER := 0;
+BEGIN
+    SELECT COUNT(*) INTO v_exists
+    FROM CourseEnroll
+    WHERE StudentID = p_StudentID
+      AND CourseID  = p_CourseID
+      AND Semester  = p_Semester;
+
+    IF v_exists > 0 THEN
+        DBMS_OUTPUT.PUT_LINE('Error: Already enrolled in this course for this semester.');
+    ELSE
+        INSERT INTO CourseEnroll
+            VALUES (seq_enroll.NEXTVAL, p_StudentID, p_CourseID, p_Semester);
+        COMMIT;
+        DBMS_OUTPUT.PUT_LINE('Success: Student enrolled successfully.');
+    END IF;
+END;
+/
+
+-- SP2: Record or update exam appearance
+CREATE OR REPLACE PROCEDURE sp_RecordExamAppearance(
+    p_ExamID    IN NUMBER,
+    p_StudentID IN NUMBER,
+    p_Status    IN VARCHAR2
+) AS
+    v_exists NUMBER := 0;
+BEGIN
+    SELECT COUNT(*) INTO v_exists
+    FROM ExamAppear
+    WHERE ExamID = p_ExamID AND StudentID = p_StudentID;
+
+    IF v_exists > 0 THEN
+        UPDATE ExamAppear SET Status = p_Status
+        WHERE ExamID = p_ExamID AND StudentID = p_StudentID;
+        COMMIT;
+        DBMS_OUTPUT.PUT_LINE('Updated: Exam appearance record updated.');
+    ELSE
+        INSERT INTO ExamAppear
+            VALUES (seq_appear.NEXTVAL, p_ExamID, p_StudentID, p_Status);
+        COMMIT;
+        DBMS_OUTPUT.PUT_LINE('Inserted: Exam appearance recorded.');
+    END IF;
+END;
+/
+
+-- SP3: Assign faculty to course
+CREATE OR REPLACE PROCEDURE sp_AssignFacultyCourse(
+    p_FacID    IN NUMBER,
+    p_CourseID IN NUMBER
+) AS
+    v_exists NUMBER := 0;
+BEGIN
+    SELECT COUNT(*) INTO v_exists
+    FROM FacultyCourse
+    WHERE FacID = p_FacID AND CourseID = p_CourseID;
+
+    IF v_exists > 0 THEN
+        DBMS_OUTPUT.PUT_LINE('Error: Faculty already assigned to this course.');
+    ELSE
+        INSERT INTO FacultyCourse
+            VALUES (seq_fc.NEXTVAL, p_FacID, p_CourseID);
+        COMMIT;
+        DBMS_OUTPUT.PUT_LINE('Success: Faculty assigned to course.');
+    END IF;
+END;
+/
+
+-- SP4: Get full student profile
+CREATE OR REPLACE PROCEDURE sp_GetStudentProfile(
+    p_StudentID IN NUMBER
+) AS
+BEGIN
+    -- Basic info
+    FOR r IN (
+        SELECT s.StudentID, s.Name, s.RollNo, s.Year, d.DeptName
+        FROM Student s JOIN Department d ON s.DeptID = d.DeptID
+        WHERE s.StudentID = p_StudentID
+    ) LOOP
+        DBMS_OUTPUT.PUT_LINE('Student: ' || r.Name || ' | Roll: ' || r.RollNo ||
+                             ' | Year: ' || r.Year  || ' | Dept: ' || r.DeptName);
+    END LOOP;
+
+    -- Enrolled courses
+    FOR r IN (
+        SELECT c.CourseName, ce.Semester, c.Credits
+        FROM CourseEnroll ce JOIN Course c ON ce.CourseID = c.CourseID
+        WHERE ce.StudentID = p_StudentID
+    ) LOOP
+        DBMS_OUTPUT.PUT_LINE('Course: ' || r.CourseName ||
+                             ' | Sem: ' || r.Semester ||
+                             ' | Credits: ' || r.Credits);
+    END LOOP;
+
+    -- Exam history
+    FOR r IN (
+        SELECT c.CourseName, e.ExamYear, e.Venue, ea.Status
+        FROM ExamAppear ea
+        JOIN Exams e  ON ea.ExamID  = e.ExamID
+        JOIN Course c ON e.CourseID = c.CourseID
+        WHERE ea.StudentID = p_StudentID
+    ) LOOP
+        DBMS_OUTPUT.PUT_LINE('Exam: ' || r.CourseName ||
+                             ' | Year: ' || r.ExamYear ||
+                             ' | Status: ' || r.Status);
+    END LOOP;
+END;
+/
+
+-- SP5: Department report
+CREATE OR REPLACE PROCEDURE sp_DepartmentReport(
+    p_DeptID IN NUMBER
+) AS
+BEGIN
+    FOR r IN (SELECT DeptName, OfficeLocation FROM Department WHERE DeptID = p_DeptID) LOOP
+        DBMS_OUTPUT.PUT_LINE('Dept: ' || r.DeptName || ' | Office: ' || r.OfficeLocation);
+    END LOOP;
+    FOR r IN (SELECT Name, RollNo, Year FROM Student WHERE DeptID = p_DeptID) LOOP
+        DBMS_OUTPUT.PUT_LINE('Student: ' || r.Name || ' | Roll: ' || r.RollNo);
+    END LOOP;
+    FOR r IN (SELECT Name, Salary FROM Faculty WHERE DeptID = p_DeptID) LOOP
+        DBMS_OUTPUT.PUT_LINE('Faculty: ' || r.Name || ' | Salary: ' || r.Salary);
+    END LOOP;
+    FOR r IN (SELECT CourseName, Credits FROM Course WHERE DeptID = p_DeptID) LOOP
+        DBMS_OUTPUT.PUT_LINE('Course: ' || r.CourseName || ' | Credits: ' || r.Credits);
+    END LOOP;
+END;
+/
+
+-- SP6: Drop a student enrollment
+CREATE OR REPLACE PROCEDURE sp_DropEnrollment(
+    p_StudentID IN NUMBER,
+    p_CourseID  IN NUMBER,
+    p_Semester  IN VARCHAR2
+) AS
+    v_exists NUMBER := 0;
+BEGIN
+    SELECT COUNT(*) INTO v_exists
+    FROM CourseEnroll
+    WHERE StudentID = p_StudentID
+      AND CourseID  = p_CourseID
+      AND Semester  = p_Semester;
+
+    IF v_exists = 0 THEN
+        DBMS_OUTPUT.PUT_LINE('Error: No such enrollment found.');
+    ELSE
+        -- Trigger trg_cleanup_exam_on_unenroll fires automatically here
+        DELETE FROM CourseEnroll
+        WHERE StudentID = p_StudentID
+          AND CourseID  = p_CourseID
+          AND Semester  = p_Semester;
+        COMMIT;
+        DBMS_OUTPUT.PUT_LINE('Success: Enrollment and exam records removed.');
+    END IF;
+END;
+/
+
+
+-- ============================================================
+-- SECTION 10: TEST PROCEDURE CALLS
+-- ============================================================
+-- Enable output first so DBMS_OUTPUT.PUT_LINE is visible
+SET SERVEROUTPUT ON;
+
+EXEC sp_EnrollStudent(6, 3, 'Sem 1');
+EXEC sp_EnrollStudent(1, 1, 'Sem 5');       -- duplicate, should show error
+EXEC sp_RecordExamAppearance(3, 6, 'Appeared');
+EXEC sp_AssignFacultyCourse(5, 9);
+EXEC sp_GetStudentProfile(2);
+EXEC sp_DepartmentReport(1);
+
+
+-- ============================================================
+-- SECTION 11: QUERY THE VIEWS
+-- ============================================================
+SELECT * FROM vw_StudentAcademicSummary;
+SELECT * FROM vw_FacultyTeachingLoad;
+SELECT * FROM vw_ExamAttendance;
+select * from student;
+-- ============================================================
+-- END OF SCRIPT
+-- ============================================================
