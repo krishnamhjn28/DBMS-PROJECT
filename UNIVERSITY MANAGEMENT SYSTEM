@@ -7,7 +7,7 @@
 
 
 -- ============================================================
--- SECTION 3: TABLE CREATION
+-- SECTION 1: TABLE CREATION
 -- ============================================================
 -- Oracle uses NUMBER instead of INT
 -- Oracle uses VARCHAR2 instead of VARCHAR
@@ -359,24 +359,15 @@ JOIN Exams e   ON ea.ExamID    = e.ExamID
 JOIN Course c  ON e.CourseID   = c.CourseID
 WHERE ea.Status = 'Absent';
 
--- Q8: Appeared vs Absent count per student
--- Oracle uses SUM + CASE same as MySQL
-SELECT s.Name, s.RollNo,
-    SUM(CASE WHEN ea.Status = 'Appeared' THEN 1 ELSE 0 END) AS ExamsAppeared,
-    SUM(CASE WHEN ea.Status = 'Absent'   THEN 1 ELSE 0 END) AS ExamsAbsent
-FROM Student s
-LEFT JOIN ExamAppear ea ON s.StudentID = ea.StudentID
-GROUP BY s.StudentID, s.Name, s.RollNo
-ORDER BY ExamsAppeared DESC;
 
--- Q9: Courses with no enrolled students
+-- Q8: Courses with no enrolled students
 SELECT c.CourseID, c.CourseName, d.DeptName
 FROM Course c
 JOIN Department d ON c.DeptID = d.DeptID
 LEFT JOIN CourseEnroll ce ON c.CourseID = ce.CourseID
 WHERE ce.EnrollID IS NULL;
 
--- Q10: Full academic profile of StudentID = 1
+-- Q9: Full academic profile of StudentID = 1
 SELECT s.Name, s.RollNo, s.Year, d.DeptName,
        c.CourseName, ce.Semester,
        e.ExamYear, ea.Status AS ExamStatus
@@ -389,61 +380,6 @@ LEFT JOIN ExamAppear ea   ON (e.ExamID   = ea.ExamID
                           AND s.StudentID = ea.StudentID)
 WHERE s.StudentID = 1;
 
-
--- ============================================================
--- SECTION 8: VIEWS
--- ============================================================
--- A view is a saved SELECT query — behaves like a virtual table.
--- No data is stored in it; it runs fresh on every SELECT.
-
--- View 1: Student Academic Summary
-CREATE OR REPLACE VIEW vw_StudentAcademicSummary AS
-SELECT
-    s.StudentID,
-    s.Name       AS StudentName,
-    s.RollNo,
-    s.Year,
-    d.DeptName,
-    COUNT(DISTINCT ce.CourseID)                                AS CoursesEnrolled,
-    SUM(CASE WHEN ea.Status='Appeared' THEN 1 ELSE 0 END)     AS ExamsAppeared,
-    SUM(CASE WHEN ea.Status='Absent'   THEN 1 ELSE 0 END)     AS ExamsAbsent
-FROM Student s
-JOIN Department d         ON s.DeptID    = d.DeptID
-LEFT JOIN CourseEnroll ce ON s.StudentID = ce.StudentID
-LEFT JOIN ExamAppear ea   ON s.StudentID = ea.StudentID
-GROUP BY s.StudentID, s.Name, s.RollNo, s.Year, d.DeptName;
-
--- View 2: Faculty Teaching Load
-CREATE OR REPLACE VIEW vw_FacultyTeachingLoad AS
-SELECT
-    f.FacID,
-    f.Name    AS FacultyName,
-    d.DeptName,
-    f.Salary,
-    COUNT(fc.CourseID) AS CoursesAssigned
-FROM Faculty f
-JOIN Department d          ON f.DeptID    = d.DeptID
-LEFT JOIN FacultyCourse fc ON f.FacID     = fc.FacID
-LEFT JOIN Course c         ON fc.CourseID = c.CourseID
-GROUP BY f.FacID, f.Name, d.DeptName, f.Salary;
-
--- View 3: Exam Attendance Overview
-CREATE OR REPLACE VIEW vw_ExamAttendance AS
-SELECT
-    c.CourseName,
-    e.ExamYear,
-    e.Venue,
-    COUNT(ea.AppearID)                                        AS TotalRegistered,
-    SUM(CASE WHEN ea.Status='Appeared' THEN 1 ELSE 0 END)    AS Appeared,
-    SUM(CASE WHEN ea.Status='Absent'   THEN 1 ELSE 0 END)    AS Absent,
-    ROUND(
-        SUM(CASE WHEN ea.Status='Appeared' THEN 1 ELSE 0 END)
-        / COUNT(ea.AppearID) * 100, 2
-    ) AS AttendancePct
-FROM Exams e
-JOIN Course c           ON e.CourseID = c.CourseID
-LEFT JOIN ExamAppear ea ON e.ExamID   = ea.ExamID
-GROUP BY e.ExamID, c.CourseName, e.ExamYear, e.Venue;
 
 
 -- ============================================================
@@ -627,15 +563,3 @@ EXEC sp_RecordExamAppearance(3, 6, 'Appeared');
 EXEC sp_AssignFacultyCourse(5, 9);
 EXEC sp_GetStudentProfile(2);
 EXEC sp_DepartmentReport(1);
-
-
--- ============================================================
--- SECTION 11: QUERY THE VIEWS
--- ============================================================
-SELECT * FROM vw_StudentAcademicSummary;
-SELECT * FROM vw_FacultyTeachingLoad;
-SELECT * FROM vw_ExamAttendance;
-select * from student;
--- ============================================================
--- END OF SCRIPT
--- ============================================================
